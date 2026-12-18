@@ -1,0 +1,57 @@
+name: Java Maven CI/CD - Dev
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+      - test
+      - pre-prod
+      - prod
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build with Maven
+        run: mvn clean package -DskipTests
+
+      - name: Configure SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Copy JAR to EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          scp -i ~/.ssh/ec2.pem target/java_project-1.0.0.jar "${EC2_USER}@${EC2_HOST}:/home/ec2-user/app.jar"
+
+      - name: Restart Spring Boot App
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/ec2.pem -o StrictHostKeyChecking=no "${EC2_USER}@${EC2_HOST}" << 'EOF'
+            pkill -f '[j]ava -jar' || true
+            sleep 2
+            nohup java -jar /home/ec2-user/app.jar --server.port=8081 > /home/ec2-user/app.log 2>&1 < /dev/null &
+            sleep 2
+          EOF
